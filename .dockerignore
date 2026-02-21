@@ -1,0 +1,9 @@
+**/.git
+**/bin
+**/obj
+**/.vs
+**/node_modules
+.dockerignore
+Dockerfile
+fly.toml
+*.md

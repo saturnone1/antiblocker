@@ -1,0 +1,528 @@
+@page "/"
+@using antiblocker.Services
+@using System.Net.Http
+@using System.Text.Json
+@inject AuthService AuthService
+@inject DownloadProxyService DownloadService
+@inject TempStorageService TempStorage
+@inject NavigationManager Navigation
+@inject IJSRuntime JS
+@inject ISnackbar Snackbar
+@inject HttpClient Http
+
+<PageTitle>AntiBlocker</PageTitle>
+
+@if (!_isAuthenticated)
+{
+    <MudContainer MaxWidth="MaxWidth.Small" Class="d-flex align-center justify-center" Style="min-height: 80vh;">
+        <MudProgressCircular Indeterminate="true" Color="Color.Primary" />
+    </MudContainer>
+}
+else
+{
+    <MudContainer MaxWidth="MaxWidth.Medium" Class="py-8">
+        <div class="d-flex align-center mb-2">
+            <MudText Typo="Typo.h4" Style="font-weight: 700;">다운로드 프록시</MudText>
+            <MudSpacer />
+            <MudButton Variant="Variant.Text"
+                       Color="Color.Error"
+                       OnClick="Logout"
+                       StartIcon="@Icons.Material.Filled.Logout"
+                       Size="Size.Small">
+                로그아웃
+            </MudButton>
+        </div>
+        <MudText Typo="Typo.body2" Color="Color.Secondary" Class="mb-6">
+            차단된 다운로드 URL을 붙여넣고 다운로드 방식을 선택하세요.
+        </MudText>
+
+        @* URL 입력 + 방식 선택 *@
+        <MudPaper Class="pa-6 mb-6" Elevation="2">
+            <MudTextField @bind-Value="_url"
+                          Label="다운로드 URL"
+                          Placeholder="https://github.com/.../releases/download/..."
+                          Variant="Variant.Outlined"
+                          Adornment="Adornment.Start"
+                          AdornmentIcon="@Icons.Material.Filled.Link"
+                          Class="mb-4"
+                          OnKeyDown="OnKeyDown"
+                          Immediate="true"
+                          FullWidth="true" />
+
+            <MudText Typo="Typo.subtitle2" Class="mb-2" Style="font-weight: 600;">다운로드 방식</MudText>
+            <MudChipSet T="string" @bind-SelectedValue="_selectedMethod" SelectionMode="SelectionMode.SingleSelection" Class="mb-4">
+                <MudChip T="string" Value="@("direct")" Icon="@Icons.Material.Filled.Download"
+                         Color="Color.Primary" Variant="Variant.Text">직접 다운로드</MudChip>
+                <MudChip T="string" Value="@("base64")" Icon="@Icons.Material.Filled.TextSnippet"
+                         Color="Color.Secondary" Variant="Variant.Text">Base64 변환</MudChip>
+                <MudChip T="string" Value="@("split")" Icon="@Icons.Material.Filled.CallSplit"
+                         Color="Color.Tertiary" Variant="Variant.Text">파일 분할</MudChip>
+                <MudChip T="string" Value="@("rename")" Icon="@Icons.Material.Filled.DriveFileRenameOutline"
+                         Color="Color.Warning" Variant="Variant.Text">확장자 변경</MudChip>
+                <MudChip T="string" Value="@("save")" Icon="@Icons.Material.Filled.CloudUpload"
+                         Color="Color.Info" Variant="Variant.Text">서버에 저장</MudChip>
+            </MudChipSet>
+
+            @* 방식별 추가 옵션 *@
+            @if (_selectedMethod == "split")
+            {
+                <MudNumericField @bind-Value="_chunkSizeMb" Label="분할 크기 (MB)"
+                                 Variant="Variant.Outlined" Min="1" Max="2048"
+                                 Class="mb-4" Style="max-width: 200px;"
+                                 Adornment="Adornment.End" AdornmentText="MB" />
+            }
+            @if (_selectedMethod == "rename")
+            {
+                <MudSelect @bind-Value="_disguiseExt" Label="위장 확장자" Variant="Variant.Outlined"
+                           Class="mb-4" Style="max-width: 200px;">
+                    <MudSelectItem Value="@("txt")">.txt</MudSelectItem>
+                    <MudSelectItem Value="@("log")">.log</MudSelectItem>
+                    <MudSelectItem Value="@("csv")">.csv</MudSelectItem>
+                    <MudSelectItem Value="@("dat")">.dat</MudSelectItem>
+                    <MudSelectItem Value="@("bak")">.bak</MudSelectItem>
+                    <MudSelectItem Value="@("tmp")">.tmp</MudSelectItem>
+                </MudSelect>
+            }
+
+            @* 방식 설명 *@
+            <MudAlert Severity="Severity.Info" Variant="Variant.Text" Dense="true" Class="mb-4">
+                @switch (_selectedMethod)
+                {
+                    case "direct":
+                        <span>서버가 파일을 대신 받아서 바로 전달합니다.</span>
+                        break;
+                    case "base64":
+                        <span>파일을 Base64 텍스트(.txt)로 변환합니다. 받은 후 PowerShell로 복원하세요.</span>
+                        break;
+                    case "split":
+                        <span>파일을 @(_chunkSizeMb)MB 단위로 분할하여 ZIP으로 묶어 전달합니다. 받은 후 병합하세요.</span>
+                        break;
+                    case "rename":
+                        <span>확장자를 <strong>.@_disguiseExt</strong>로 변경하여 콘텐츠 필터링을 우회합니다. 받은 후 원래 확장자로 변경하세요.</span>
+                        break;
+                    case "save":
+                        <span>파일을 서버에 임시 저장합니다 (1시간 후 자동 삭제). 아래 목록에서 언제든 다운로드 가능합니다.</span>
+                        break;
+                }
+            </MudAlert>
+
+            <div class="d-flex gap-2">
+                <MudButton Variant="Variant.Filled"
+                           Color="Color.Primary"
+                           Size="Size.Large"
+                           OnClick="HandleDownload"
+                           Disabled="@(_isProcessing || string.IsNullOrWhiteSpace(_url))"
+                           StartIcon="@Icons.Material.Filled.Download">
+                    @if (_isProcessing)
+                    {
+                        <MudProgressCircular Class="ms-n1" Size="Size.Small" Indeterminate="true" />
+                        <MudText Class="ms-2">처리 중...</MudText>
+                    }
+                    else
+                    {
+                        <MudText>다운로드</MudText>
+                    }
+                </MudButton>
+
+                <MudButton Variant="Variant.Outlined"
+                           Color="Color.Default"
+                           Size="Size.Large"
+                           OnClick="CheckFileInfo"
+                           Disabled="@(_isProcessing || string.IsNullOrWhiteSpace(_url))"
+                           StartIcon="@Icons.Material.Filled.Info">
+                    파일 정보
+                </MudButton>
+
+                <MudButton Variant="Variant.Outlined"
+                           Color="Color.Warning"
+                           Size="Size.Large"
+                           OnClick="() => _showRestoreGuide = !_showRestoreGuide"
+                           StartIcon="@Icons.Material.Filled.MenuBook">
+                    복원 가이드
+                </MudButton>
+            </div>
+        </MudPaper>
+
+        @* 파일 정보 *@
+        @if (_fileInfo != null)
+        {
+            <MudPaper Class="pa-4 mb-6" Elevation="1">
+                <MudText Typo="Typo.subtitle1" Class="mb-2" Style="font-weight: 600;">
+                    <MudIcon Icon="@Icons.Material.Filled.Description" Size="Size.Small" Class="mr-1" />
+                    파일 정보
+                </MudText>
+                <MudSimpleTable Dense="true" Hover="true">
+                    <tbody>
+                        <tr><td><strong>파일명</strong></td><td>@_fileInfo.FileName</td></tr>
+                        <tr><td><strong>크기</strong></td><td>@FormatFileSize(_fileInfo.ContentLength)</td></tr>
+                        <tr><td><strong>타입</strong></td><td>@_fileInfo.ContentType</td></tr>
+                    </tbody>
+                </MudSimpleTable>
+            </MudPaper>
+        }
+
+        @* 서버 저장 파일 *@
+        @if (_savedFiles.Count > 0)
+        {
+            <MudText Typo="Typo.h6" Class="mb-3">
+                <MudIcon Icon="@Icons.Material.Filled.Cloud" Size="Size.Small" Class="mr-1" />
+                서버 저장 파일
+            </MudText>
+            <MudSimpleTable Dense="true" Hover="true" Elevation="1" Class="mb-6">
+                <thead>
+                    <tr>
+                        <th>파일명</th>
+                        <th>크기</th>
+                        <th>만료 시간</th>
+                        <th>작업</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    @foreach (var file in _savedFiles)
+                    {
+                        <tr>
+                            <td>@file.FileName</td>
+                            <td>@FormatFileSize(file.FileSize)</td>
+                            <td>@file.ExpiresAt.ToLocalTime().ToString("HH:mm:ss")</td>
+                            <td>
+                                <MudIconButton Icon="@Icons.Material.Filled.Download"
+                                               Size="Size.Small" Color="Color.Primary"
+                                               OnClick="() => DownloadSavedFile(file)" />
+                                <MudIconButton Icon="@Icons.Material.Filled.Delete"
+                                               Size="Size.Small" Color="Color.Error"
+                                               OnClick="() => DeleteSavedFile(file.Id)" />
+                            </td>
+                        </tr>
+                    }
+                </tbody>
+            </MudSimpleTable>
+        }
+
+        @* 다운로드 이력 *@
+        @if (_downloadHistory.Count > 0)
+        {
+            <MudText Typo="Typo.h6" Class="mb-3">최근 다운로드</MudText>
+            <MudSimpleTable Dense="true" Hover="true" Elevation="1">
+                <thead>
+                    <tr>
+                        <th>파일명</th>
+                        <th>방식</th>
+                        <th>시간</th>
+                        <th>작업</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    @foreach (var item in _downloadHistory)
+                    {
+                        <tr>
+                            <td>@item.FileName</td>
+                            <td><MudChip T="string" Size="Size.Small" Variant="Variant.Outlined">@GetMethodLabel(item.Method)</MudChip></td>
+                            <td>@item.DownloadedAt.ToString("HH:mm:ss")</td>
+                            <td>
+                                <MudIconButton Icon="@Icons.Material.Filled.Refresh"
+                                               Size="Size.Small"
+                                               OnClick="() => ReDownload(item.Url)" />
+                            </td>
+                        </tr>
+                    }
+                </tbody>
+            </MudSimpleTable>
+        }
+
+        @* Base64 / Split 복원 가이드 *@
+        @if (_showRestoreGuide)
+        {
+            <MudPaper Class="pa-6 mb-6 mt-6" Elevation="2">
+                <div class="d-flex align-center mb-3">
+                    <MudIcon Icon="@Icons.Material.Filled.MenuBook" Class="mr-2" Color="Color.Primary" />
+                    <MudText Typo="Typo.h6" Style="font-weight: 700;">복원 가이드</MudText>
+                    <MudSpacer />
+                    <MudIconButton Icon="@Icons.Material.Filled.Close" Size="Size.Small"
+                                   OnClick="() => _showRestoreGuide = false" />
+                </div>
+
+                <MudTabs Elevation="0" Rounded="true" ApplyEffectsToContainer="true" PanelClass="pa-4">
+                    <MudTabPanel Text="Base64 복원">
+                        <MudText Typo="Typo.subtitle2" Class="mb-2" Style="font-weight: 600;">
+                            PowerShell (권장)
+                        </MudText>
+                        <MudPaper Class="pa-3 mb-4" Style="background: #1e1e2e; font-family: monospace; font-size: 13px; color: #cdd6f4; white-space: pre-wrap; overflow-x: auto;">$inputFile = "다운받은파일.b64.txt"
+$outputFile = "복원된파일.zip"
+
+# Base64 데이터만 읽기 (헤더/설명 건너뜀)
+$b64 = Get-Content $inputFile | Where-Object { $_ -match '^[A-Za-z0-9+/=]{20,}$' } | Out-String
+[System.IO.File]::WriteAllBytes($outputFile, [System.Convert]::FromBase64String($b64.Trim()))
+
+Write-Host "복원 완료: $outputFile"</MudPaper>
+
+                        <MudText Typo="Typo.subtitle2" Class="mb-2" Style="font-weight: 600;">
+                            Python
+                        </MudText>
+                        <MudPaper Class="pa-3 mb-4" Style="background: #1e1e2e; font-family: monospace; font-size: 13px; color: #cdd6f4; white-space: pre-wrap; overflow-x: auto;">import base64, re
+
+with open("다운받은파일.b64.txt", "r") as f:
+    lines = [l.strip() for l in f if re.match(r'^[A-Za-z0-9+/=]{20,}$', l.strip())]
+
+with open("복원된파일.zip", "wb") as f:
+    f.write(base64.b64decode("".join(lines)))
+
+print("복원 완료!")</MudPaper>
+
+                        <MudText Typo="Typo.subtitle2" Class="mb-2" Style="font-weight: 600;">
+                            온라인 도구
+                        </MudText>
+                        <MudText Typo="Typo.body2">
+                            .b64.txt 파일을 열어 [BASE64 DATA START]와 [BASE64 DATA END] 사이의 데이터만 복사한 뒤
+                            <MudLink Href="https://base64.guru/converter/decode/file" Target="_blank">base64.guru</MudLink>
+                            에 붙여넣으면 파일로 변환됩니다.
+                        </MudText>
+                    </MudTabPanel>
+
+                    <MudTabPanel Text="분할 파일 병합">
+                        <MudText Typo="Typo.subtitle2" Class="mb-2" Style="font-weight: 600;">
+                            1단계: 다운받은 _split.zip 압축 해제
+                        </MudText>
+                        <MudText Typo="Typo.body2" Class="mb-4">
+                            모든 .part 파일을 같은 폴더에 압축 해제하세요.
+                        </MudText>
+
+                        <MudText Typo="Typo.subtitle2" Class="mb-2" Style="font-weight: 600;">
+                            2단계: 병합 (CMD)
+                        </MudText>
+                        <MudPaper Class="pa-3 mb-4" Style="background: #1e1e2e; font-family: monospace; font-size: 13px; color: #cdd6f4; white-space: pre-wrap; overflow-x: auto;">copy /b *.part 원본파일.zip</MudPaper>
+
+                        <MudText Typo="Typo.subtitle2" Class="mb-2" Style="font-weight: 600;">
+                            2단계: 병합 (PowerShell)
+                        </MudText>
+                        <MudPaper Class="pa-3 mb-4" Style="background: #1e1e2e; font-family: monospace; font-size: 13px; color: #cdd6f4; white-space: pre-wrap; overflow-x: auto;">$parts = Get-ChildItem *.part | Sort-Object Name
+$output = [System.IO.File]::Create("원본파일.zip")
+foreach ($part in $parts) {
+    $bytes = [System.IO.File]::ReadAllBytes($part.FullName)
+    $output.Write($bytes, 0, $bytes.Length)
+}
+$output.Close()
+Write-Host "병합 완료!"</MudPaper>
+
+                        <MudText Typo="Typo.subtitle2" Class="mb-2" Style="font-weight: 600;">
+                            2단계: 병합 (Linux/Mac)
+                        </MudText>
+                        <MudPaper Class="pa-3 mb-4" Style="background: #1e1e2e; font-family: monospace; font-size: 13px; color: #cdd6f4; white-space: pre-wrap; overflow-x: auto;">cat *.part > 원본파일.zip</MudPaper>
+                    </MudTabPanel>
+                </MudTabs>
+            </MudPaper>
+        }
+    </MudContainer>
+}
+
+@code {
+    private string _url = "";
+    private string _sessionToken = "";
+    private bool _isAuthenticated;
+    private bool _isProcessing;
+    private DownloadResult? _fileInfo;
+    private string _selectedMethod = "direct";
+    private int _chunkSizeMb = 100;
+    private string _disguiseExt = "txt";
+    private bool _showRestoreGuide;
+    private readonly List<DownloadHistoryItem> _downloadHistory = new();
+    private List<TempFileInfo> _savedFiles = new();
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (firstRender)
+        {
+            _sessionToken = await JS.InvokeAsync<string>("localStorage.getItem", "ab_token") ?? "";
+            if (!AuthService.IsValidSession(_sessionToken))
+            {
+                Navigation.NavigateTo("/login");
+                return;
+            }
+            _isAuthenticated = true;
+            RefreshSavedFiles();
+            StateHasChanged();
+        }
+    }
+
+    private async Task OnKeyDown(KeyboardEventArgs e)
+    {
+        if (e.Key == "Enter")
+            await HandleDownload();
+    }
+
+    private async Task CheckFileInfo()
+    {
+        if (string.IsNullOrWhiteSpace(_url)) return;
+
+        _isProcessing = true;
+        _fileInfo = null;
+        StateHasChanged();
+
+        try
+        {
+            _fileInfo = await DownloadService.GetDownloadInfoAsync(_url);
+            if (!_fileInfo.Success)
+            {
+                Snackbar.Add($"오류: {_fileInfo.ErrorMessage}", Severity.Error);
+                _fileInfo = null;
+            }
+        }
+        catch (Exception ex)
+        {
+            Snackbar.Add($"오류: {ex.Message}", Severity.Error);
+        }
+
+        _isProcessing = false;
+    }
+
+    private async Task HandleDownload()
+    {
+        if (string.IsNullOrWhiteSpace(_url)) return;
+
+        _isProcessing = true;
+        StateHasChanged();
+
+        try
+        {
+            var encodedUrl = Uri.EscapeDataString(_url);
+
+            if (_selectedMethod == "save")
+            {
+                await SaveToServer(encodedUrl);
+            }
+            else
+            {
+                var downloadLink = _selectedMethod switch
+                {
+                    "base64" => $"/api/download/base64?url={encodedUrl}&token={_sessionToken}",
+                    "split" => $"/api/download/split?url={encodedUrl}&token={_sessionToken}&chunkSizeMb={_chunkSizeMb}",
+                    "rename" => $"/api/download/rename?url={encodedUrl}&token={_sessionToken}&ext={_disguiseExt}",
+                    _ => $"/api/download/direct?url={encodedUrl}&token={_sessionToken}"
+                };
+
+                await JS.InvokeVoidAsync("open", downloadLink, "_blank");
+
+                var info = await DownloadService.GetDownloadInfoAsync(_url);
+                _downloadHistory.Insert(0, new DownloadHistoryItem
+                {
+                    FileName = info.Success ? info.FileName : _url.Split('/').LastOrDefault() ?? "file",
+                    Url = _url,
+                    Method = _selectedMethod,
+                    DownloadedAt = DateTime.Now
+                });
+                if (_downloadHistory.Count > 10)
+                    _downloadHistory.RemoveAt(10);
+
+                if (info.Success)
+                    _fileInfo = info;
+
+                if (_selectedMethod is "base64" or "split")
+                    _showRestoreGuide = true;
+
+                Snackbar.Add("다운로드가 시작되었습니다!", Severity.Success);
+            }
+        }
+        catch (Exception ex)
+        {
+            Snackbar.Add($"오류: {ex.Message}", Severity.Error);
+        }
+
+        _isProcessing = false;
+    }
+
+    private async Task SaveToServer(string encodedUrl)
+    {
+        try
+        {
+            var saveUrl = $"/api/download/save?url={encodedUrl}&token={_sessionToken}";
+            var response = await Http.GetAsync(saveUrl);
+
+            if (response.IsSuccessStatusCode)
+            {
+                RefreshSavedFiles();
+                Snackbar.Add("서버에 저장 완료! (1시간 후 자동 삭제)", Severity.Success);
+
+                _downloadHistory.Insert(0, new DownloadHistoryItem
+                {
+                    FileName = _url.Split('/').LastOrDefault() ?? "file",
+                    Url = _url,
+                    Method = "save",
+                    DownloadedAt = DateTime.Now
+                });
+                if (_downloadHistory.Count > 10)
+                    _downloadHistory.RemoveAt(10);
+            }
+            else
+            {
+                var error = await response.Content.ReadAsStringAsync();
+                Snackbar.Add($"저장 실패: {error}", Severity.Error);
+            }
+        }
+        catch (Exception ex)
+        {
+            Snackbar.Add($"저장 실패: {ex.Message}", Severity.Error);
+        }
+    }
+
+    private void RefreshSavedFiles()
+    {
+        _savedFiles = TempStorage.GetAllFiles();
+    }
+
+    private async Task DownloadSavedFile(TempFileInfo file)
+    {
+        var link = $"/api/download/temp/{file.Id}?token={_sessionToken}";
+        await JS.InvokeVoidAsync("open", link, "_blank");
+    }
+
+    private void DeleteSavedFile(string id)
+    {
+        TempStorage.RemoveFile(id);
+        RefreshSavedFiles();
+        Snackbar.Add("파일이 삭제되었습니다", Severity.Info);
+        StateHasChanged();
+    }
+
+    private void ReDownload(string url)
+    {
+        _url = url;
+        _ = HandleDownload();
+    }
+
+    private async Task Logout()
+    {
+        await JS.InvokeVoidAsync("localStorage.removeItem", "ab_token");
+        Navigation.NavigateTo("/login");
+    }
+
+    private static string FormatFileSize(long? bytes)
+    {
+        if (!bytes.HasValue) return "알 수 없음";
+        var size = (double)bytes.Value;
+        string[] units = ["B", "KB", "MB", "GB"];
+        int unitIndex = 0;
+        while (size >= 1024 && unitIndex < units.Length - 1)
+        {
+            size /= 1024;
+            unitIndex++;
+        }
+        return $"{size:F1} {units[unitIndex]}";
+    }
+
+    private static string GetMethodLabel(string method) => method switch
+    {
+        "direct" => "직접",
+        "base64" => "Base64",
+        "split" => "분할",
+        "rename" => "확장자 변경",
+        "save" => "서버 저장",
+        _ => method
+    };
+
+    private class DownloadHistoryItem
+    {
+        public string FileName { get; set; } = "";
+        public string Url { get; set; } = "";
+        public string Method { get; set; } = "";
+        public DateTime DownloadedAt { get; set; }
+    }
+}
