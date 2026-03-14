@@ -1,0 +1,38 @@
+@inherits LayoutComponentBase
+
+<MudThemeProvider Theme="_theme" IsDarkMode="true" />
+<MudPopoverProvider />
+<MudDialogProvider />
+<MudSnackbarProvider />
+
+<MudLayout>
+    <MudAppBar Elevation="1" Color="Color.Primary">
+        <MudText Typo="Typo.h5" Class="ml-3" Style="font-weight: 700;">AntiBlocker</MudText>
+        <MudSpacer />
+        <MudText Typo="Typo.caption" Class="mr-3">다운로드 우회 프록시</MudText>
+    </MudAppBar>
+    <MudMainContent Class="pt-16">
+        @Body
+    </MudMainContent>
+</MudLayout>
+
+@code {
+    private readonly MudTheme _theme = new()
+    {
+        PaletteLight = new PaletteLight
+        {
+            Primary = "#1976d2",
+            Secondary = "#ff9800",
+            AppbarBackground = "#1976d2"
+        },
+        PaletteDark = new PaletteDark
+        {
+            Primary = "#90caf9",
+            Secondary = "#ffb74d",
+            AppbarBackground = "#1e1e2e",
+            Background = "#121212",
+            Surface = "#1e1e2e",
+            DrawerBackground = "#1e1e2e"
+        }
+    };
+}

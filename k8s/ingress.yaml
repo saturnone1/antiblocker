@@ -1,0 +1,31 @@
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: antiblocker
+  namespace: antiblocker
+  annotations:
+    traefik.ingress.kubernetes.io/router.entrypoints: web,ext
+spec:
+  rules:
+    # 로컬 접속: http://antiblocker.taewon
+    - host: antiblocker.taewon
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: antiblocker
+                port:
+                  number: 8080
+    # 외부 접속: http://saturnone1.mooo.com:18081
+    - host: saturnone1.mooo.com
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: antiblocker
+                port:
+                  number: 8080
