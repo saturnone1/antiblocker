@@ -1,0 +1,97 @@
+@page "/login"
+@using antiblocker.Services
+@inject AuthService AuthService
+@inject NavigationManager Navigation
+@inject IJSRuntime JS
+
+<PageTitle>AntiBlocker - 로그인</PageTitle>
+
+<MudContainer MaxWidth="MaxWidth.Small" Class="d-flex align-center" Style="min-height: 80vh;">
+    <MudCard Class="pa-8 mx-auto" Style="width: 100%; max-width: 420px;" Elevation="4">
+        <MudCardContent>
+            <div class="d-flex flex-column align-center mb-6">
+                <MudIcon Icon="@Icons.Material.Filled.Lock" Size="Size.Large" Color="Color.Primary" Class="mb-2" />
+                <MudText Typo="Typo.h4" Align="Align.Center" GutterBottom="true">AntiBlocker</MudText>
+                <MudText Typo="Typo.body2" Align="Align.Center" Color="Color.Secondary">
+                    접근이 제한되어 있습니다. 비밀번호를 입력하세요.
+                </MudText>
+            </div>
+
+            <MudTextField @bind-Value="_password"
+                          Label="비밀번호"
+                          Variant="Variant.Outlined"
+                          InputType="InputType.Password"
+                          Adornment="Adornment.Start"
+                          AdornmentIcon="@Icons.Material.Filled.Key"
+                          Class="mb-4"
+                          OnKeyDown="OnKeyDown"
+                          Error="@_hasError"
+                          ErrorText="@_errorMessage"
+                          Immediate="true" />
+
+            <MudButton Variant="Variant.Filled"
+                       Color="Color.Primary"
+                       FullWidth="true"
+                       Size="Size.Large"
+                       OnClick="HandleLogin"
+                       Disabled="@_isLoading">
+                @if (_isLoading)
+                {
+                    <MudProgressCircular Class="ms-n1" Size="Size.Small" Indeterminate="true" />
+                    <MudText Class="ms-2">확인 중...</MudText>
+                }
+                else
+                {
+                    <MudText>로그인</MudText>
+                }
+            </MudButton>
+        </MudCardContent>
+    </MudCard>
+</MudContainer>
+
+@code {
+    private string _password = "";
+    private bool _hasError;
+    private string _errorMessage = "";
+    private bool _isLoading;
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (firstRender)
+        {
+            var token = await JS.InvokeAsync<string>("localStorage.getItem", "ab_token");
+            if (AuthService.IsValidSession(token))
+            {
+                Navigation.NavigateTo("/");
+            }
+        }
+    }
+
+    private async Task OnKeyDown(KeyboardEventArgs e)
+    {
+        if (e.Key == "Enter")
+            await HandleLogin();
+    }
+
+    private async Task HandleLogin()
+    {
+        _hasError = false;
+        _isLoading = true;
+        StateHasChanged();
+
+        if (AuthService.ValidatePassword(_password))
+        {
+            var token = AuthService.CreateSession();
+            await JS.InvokeVoidAsync("localStorage.setItem", "ab_token", token);
+            Navigation.NavigateTo("/");
+        }
+        else
+        {
+            _hasError = true;
+            _errorMessage = "비밀번호가 틀렸습니다";
+            _password = "";
+        }
+
+        _isLoading = false;
+    }
+}
