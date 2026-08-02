@@ -1,0 +1,51 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: antiblocker
+  namespace: antiblocker
+  labels:
+    app: antiblocker
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: antiblocker
+  template:
+    metadata:
+      labels:
+        app: antiblocker
+    spec:
+      containers:
+        - name: antiblocker
+          image: antiblocker:latest
+          imagePullPolicy: Never
+          ports:
+            - containerPort: 8080
+              name: http
+          env:
+            - name: ASPNETCORE_ENVIRONMENT
+              value: "Production"
+            - name: AppPassword
+              valueFrom:
+                secretKeyRef:
+                  name: antiblocker-secrets
+                  key: APP_PASSWORD
+          resources:
+            requests:
+              cpu: "100m"
+              memory: "128Mi"
+            limits:
+              cpu: "1000m"
+              memory: "512Mi"
+          livenessProbe:
+            httpGet:
+              path: /
+              port: 8080
+            initialDelaySeconds: 30
+            periodSeconds: 30
+          readinessProbe:
+            httpGet:
+              path: /
+              port: 8080
+            initialDelaySeconds: 15
+            periodSeconds: 10
