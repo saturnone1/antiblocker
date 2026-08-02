@@ -3,5 +3,3 @@ obj/
 *.user
 *.suo
 .vs/
-*.swp
-**/appsettings.Development.json

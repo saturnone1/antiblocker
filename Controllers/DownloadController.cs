@@ -11,12 +11,18 @@ public class DownloadController : ControllerBase
     private readonly DownloadProxyService _downloadService;
     private readonly AuthService _authService;
     private readonly TempStorageService _tempStorage;
+    private readonly ILogger<DownloadController> _logger;
 
-    public DownloadController(DownloadProxyService downloadService, AuthService authService, TempStorageService tempStorage)
+    public DownloadController(
+        DownloadProxyService downloadService,
+        AuthService authService,
+        TempStorageService tempStorage,
+        ILogger<DownloadController> logger)
     {
         _downloadService = downloadService;
         _authService = authService;
         _tempStorage = tempStorage;
+        _logger = logger;
     }
 
     // 1. 직접 다운로드 (프록시)
@@ -32,7 +38,7 @@ public class DownloadController : ControllerBase
         try
         {
             var result = await _downloadService.DownloadAsync(url);
-            if (result == null)
+            if (result is null)
                 return BadRequest("Failed to download file");
 
             var (stream, fileName, contentType, contentLength) = result.Value;
@@ -40,14 +46,22 @@ public class DownloadController : ControllerBase
             if (contentLength.HasValue)
                 Response.Headers.Append("Content-Length", contentLength.Value.ToString());
 
+            _logger.LogInformation("Direct download: {FileName} from {Url}", fileName, url);
             return File(stream, contentType, fileName);
+        }
+        catch (InvalidOperationException ex)
+        {
+            _logger.LogWarning("Direct download blocked: {Url} — {Reason}", url, ex.Message);
+            return BadRequest(ex.Message);
         }
         catch (HttpRequestException ex)
         {
+            _logger.LogError(ex, "Direct download HTTP error: {Url}", url);
             return BadRequest($"Download failed: {ex.Message}");
         }
         catch (TaskCanceledException)
         {
+            _logger.LogWarning("Direct download timed out: {Url}", url);
             return StatusCode(504, "Download timed out");
         }
     }
@@ -65,7 +79,7 @@ public class DownloadController : ControllerBase
         try
         {
             var result = await _downloadService.DownloadAsync(url);
-            if (result == null)
+            if (result is null)
                 return BadRequest("Failed to download file");
 
             var (stream, fileName, contentType, _) = result.Value;
@@ -99,11 +113,24 @@ public class DownloadController : ControllerBase
 
             var textBytes = System.Text.Encoding.UTF8.GetBytes(content);
             var outFileName = Path.GetFileNameWithoutExtension(fileName) + ".b64.txt";
+
+            _logger.LogInformation("Base64 download: {FileName} ({Size} bytes) from {Url}", fileName, memStream.Length, url);
             return File(textBytes, "text/plain", outFileName);
+        }
+        catch (InvalidOperationException ex)
+        {
+            _logger.LogWarning("Base64 download blocked: {Url} — {Reason}", url, ex.Message);
+            return BadRequest(ex.Message);
         }
         catch (HttpRequestException ex)
         {
+            _logger.LogError(ex, "Base64 download HTTP error: {Url}", url);
             return BadRequest($"Download failed: {ex.Message}");
+        }
+        catch (TaskCanceledException)
+        {
+            _logger.LogWarning("Base64 download timed out: {Url}", url);
+            return StatusCode(504, "Download timed out");
         }
     }
 
@@ -123,10 +150,10 @@ public class DownloadController : ControllerBase
         try
         {
             var result = await _downloadService.DownloadAsync(url);
-            if (result == null)
+            if (result is null)
                 return BadRequest("Failed to download file");
 
-            var (stream, fileName, contentType, _) = result.Value;
+            var (stream, fileName, _, _) = result.Value;
 
             using var memStream = new MemoryStream();
             await stream.CopyToAsync(memStream);
@@ -135,50 +162,67 @@ public class DownloadController : ControllerBase
             var chunkSize = chunkSizeMb * 1024 * 1024;
             var totalChunks = (int)Math.Ceiling((double)allBytes.Length / chunkSize);
 
-            var zipStream = new MemoryStream();
-            using (var archive = new ZipArchive(zipStream, ZipArchiveMode.Create, leaveOpen: true))
+            // zipStream을 byte[]로 변환 후 반환: MemoryStream 누수 방지
+            byte[] zipBytes;
+            using (var zipStream = new MemoryStream())
             {
-                var readmeEntry = archive.CreateEntry("README.txt");
-                await using (var writer = new StreamWriter(readmeEntry.Open()))
+                using (var archive = new ZipArchive(zipStream, ZipArchiveMode.Create, leaveOpen: true))
                 {
-                    await writer.WriteLineAsync("======================================");
-                    await writer.WriteLineAsync("AntiBlocker Split File");
-                    await writer.WriteLineAsync("======================================");
-                    await writer.WriteLineAsync($"Original File: {fileName}");
-                    await writer.WriteLineAsync($"Total Size: {allBytes.Length:N0} bytes");
-                    await writer.WriteLineAsync($"Chunks: {totalChunks} x {chunkSizeMb}MB");
-                    await writer.WriteLineAsync("======================================");
-                    await writer.WriteLineAsync();
-                    await writer.WriteLineAsync("[How to merge]");
-                    await writer.WriteLineAsync("PowerShell:");
-                    await writer.WriteLineAsync($"  Get-Content .\\*.part -Encoding Byte -ReadCount 0 | Set-Content .\\{fileName} -Encoding Byte");
-                    await writer.WriteLineAsync();
-                    await writer.WriteLineAsync("CMD:");
-                    await writer.WriteLineAsync($"  copy /b *.part {fileName}");
-                    await writer.WriteLineAsync();
-                    await writer.WriteLineAsync("Linux/Mac:");
-                    await writer.WriteLineAsync($"  cat *.part > {fileName}");
+                    var readmeEntry = archive.CreateEntry("README.txt");
+                    await using (var writer = new StreamWriter(readmeEntry.Open()))
+                    {
+                        await writer.WriteLineAsync("======================================");
+                        await writer.WriteLineAsync("AntiBlocker Split File");
+                        await writer.WriteLineAsync("======================================");
+                        await writer.WriteLineAsync($"Original File: {fileName}");
+                        await writer.WriteLineAsync($"Total Size: {allBytes.Length:N0} bytes");
+                        await writer.WriteLineAsync($"Chunks: {totalChunks} x {chunkSizeMb}MB");
+                        await writer.WriteLineAsync("======================================");
+                        await writer.WriteLineAsync();
+                        await writer.WriteLineAsync("[How to merge]");
+                        await writer.WriteLineAsync("PowerShell:");
+                        await writer.WriteLineAsync($"  Get-Content .\\*.part -Encoding Byte -ReadCount 0 | Set-Content .\\{fileName} -Encoding Byte");
+                        await writer.WriteLineAsync();
+                        await writer.WriteLineAsync("CMD:");
+                        await writer.WriteLineAsync($"  copy /b *.part {fileName}");
+                        await writer.WriteLineAsync();
+                        await writer.WriteLineAsync("Linux/Mac:");
+                        await writer.WriteLineAsync($"  cat *.part > {fileName}");
+                    }
+
+                    for (int i = 0; i < totalChunks; i++)
+                    {
+                        var offset = i * chunkSize;
+                        var length = Math.Min(chunkSize, allBytes.Length - offset);
+                        var partName = $"{fileName}.part{(i + 1):D3}";
+
+                        var entry = archive.CreateEntry(partName, CompressionLevel.NoCompression);
+                        await using var entryStream = entry.Open();
+                        await entryStream.WriteAsync(allBytes.AsMemory(offset, length));
+                    }
                 }
 
-                for (int i = 0; i < totalChunks; i++)
-                {
-                    var offset = i * chunkSize;
-                    var length = Math.Min(chunkSize, allBytes.Length - offset);
-                    var partName = $"{fileName}.part{(i + 1):D3}";
-
-                    var entry = archive.CreateEntry(partName, CompressionLevel.NoCompression);
-                    await using var entryStream = entry.Open();
-                    await entryStream.WriteAsync(allBytes.AsMemory(offset, length));
-                }
+                zipBytes = zipStream.ToArray();
             }
 
-            zipStream.Position = 0;
             var zipFileName = Path.GetFileNameWithoutExtension(fileName) + "_split.zip";
-            return File(zipStream, "application/zip", zipFileName);
+            _logger.LogInformation("Split download: {FileName} → {Chunks} chunks from {Url}", fileName, totalChunks, url);
+            return File(zipBytes, "application/zip", zipFileName);
+        }
+        catch (InvalidOperationException ex)
+        {
+            _logger.LogWarning("Split download blocked: {Url} — {Reason}", url, ex.Message);
+            return BadRequest(ex.Message);
         }
         catch (HttpRequestException ex)
         {
+            _logger.LogError(ex, "Split download HTTP error: {Url}", url);
             return BadRequest($"Download failed: {ex.Message}");
+        }
+        catch (TaskCanceledException)
+        {
+            _logger.LogWarning("Split download timed out: {Url}", url);
+            return StatusCode(504, "Download timed out");
         }
     }
 
@@ -198,7 +242,7 @@ public class DownloadController : ControllerBase
         try
         {
             var result = await _downloadService.DownloadAsync(url);
-            if (result == null)
+            if (result is null)
                 return BadRequest("Failed to download file");
 
             var (stream, fileName, contentType, contentLength) = result.Value;
@@ -210,11 +254,23 @@ public class DownloadController : ControllerBase
             if (contentLength.HasValue)
                 Response.Headers.Append("Content-Length", contentLength.Value.ToString());
 
+            _logger.LogInformation("Rename download: {FileName} → {DisguisedName} from {Url}", fileName, disguisedName, url);
             return File(stream, "application/octet-stream", disguisedName);
+        }
+        catch (InvalidOperationException ex)
+        {
+            _logger.LogWarning("Rename download blocked: {Url} — {Reason}", url, ex.Message);
+            return BadRequest(ex.Message);
         }
         catch (HttpRequestException ex)
         {
+            _logger.LogError(ex, "Rename download HTTP error: {Url}", url);
             return BadRequest($"Download failed: {ex.Message}");
+        }
+        catch (TaskCanceledException)
+        {
+            _logger.LogWarning("Rename download timed out: {Url}", url);
+            return StatusCode(504, "Download timed out");
         }
     }
 
@@ -231,12 +287,13 @@ public class DownloadController : ControllerBase
         try
         {
             var result = await _downloadService.DownloadAsync(url);
-            if (result == null)
+            if (result is null)
                 return BadRequest("Failed to download file");
 
             var (stream, fileName, contentType, contentLength) = result.Value;
             var fileInfo = await _tempStorage.SaveFileAsync(stream, fileName, contentType, contentLength);
 
+            _logger.LogInformation("Saved to server: {FileName} (id={Id}) from {Url}", fileInfo.FileName, fileInfo.Id, url);
             return Ok(new
             {
                 fileInfo.Id,
@@ -247,13 +304,25 @@ public class DownloadController : ControllerBase
                 DownloadUrl = $"/api/download/temp/{fileInfo.Id}"
             });
         }
+        catch (InvalidOperationException ex)
+        {
+            _logger.LogWarning("Save to server blocked: {Url} — {Reason}", url, ex.Message);
+            return BadRequest(ex.Message);
+        }
         catch (HttpRequestException ex)
         {
+            _logger.LogError(ex, "Save to server HTTP error: {Url}", url);
             return BadRequest($"Download failed: {ex.Message}");
+        }
+        catch (TaskCanceledException)
+        {
+            _logger.LogWarning("Save to server timed out: {Url}", url);
+            return StatusCode(504, "Download timed out");
         }
     }
 
     // 임시 저장 파일 다운로드
+    // File.OpenRead() → PhysicalFile()로 변경: ASP.NET Core가 파일 스트림 수명 관리
     [HttpGet("temp/{id}")]
     public IActionResult DownloadTemp(string id, [FromQuery] string token)
     {
@@ -261,11 +330,11 @@ public class DownloadController : ControllerBase
             return Unauthorized("Invalid or expired session");
 
         var fileInfo = _tempStorage.GetFile(id);
-        if (fileInfo == null)
+        if (fileInfo is null)
             return NotFound("File not found or expired");
 
-        var stream = System.IO.File.OpenRead(fileInfo.FilePath);
-        return File(stream, fileInfo.ContentType, fileInfo.FileName);
+        _logger.LogInformation("Temp file download: {FileName} (id={Id})", fileInfo.FileName, id);
+        return PhysicalFile(fileInfo.FilePath, fileInfo.ContentType, fileInfo.FileName);
     }
 
     // 임시 저장 파일 목록
@@ -296,6 +365,7 @@ public class DownloadController : ControllerBase
             return Unauthorized("Invalid or expired session");
 
         _tempStorage.RemoveFile(id);
+        _logger.LogInformation("Temp file deleted: id={Id}", id);
         return Ok("Deleted");
     }
 
